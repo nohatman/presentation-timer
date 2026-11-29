@@ -186,6 +186,32 @@
         .share-one .row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
         .dialog .room-title { margin: -4px 0 12px; font-weight: 700; color: var(--ink); font-size: 1.05rem; }
 
+        /* Connect window: one place for every device. */
+        .dialog.connect { max-width: 640px; }
+        .connect-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin: 6px 0 4px; }
+        .connect-tile { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px;
+                        text-align: left; white-space: normal; padding: 14px 16px; min-height: 74px; height: auto; min-width: 0; }
+        .connect-tiles { overflow: hidden; }
+        .connect-tile b { font-size: 1.05rem; color: var(--ink); }
+        .connect-tile span { font-size: 0.88rem; color: var(--ink-2); line-height: 1.35; font-weight: 400; }
+        .connect-back { margin: -4px 0 10px; }
+        .connect-rooms { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+        .connect-route { display: grid; grid-template-columns: 150px 1fr; gap: 14px; align-items: start; padding: 14px; margin-bottom: 10px; }
+        .connect-route .qr { width: 150px; aspect-ratio: 1; background: #fff; padding: 6px; border-radius: 2px; }
+        .connect-route .qr svg { width: 100%; height: 100%; display: block; }
+        .connect-route h3 { margin: 0 0 4px; font-size: 1.05rem; color: var(--ink); }
+        .connect-route .where { color: var(--ink-2); font-size: 0.9rem; margin: 0 0 8px; }
+        .connect-route .note { font-size: 0.9rem; line-height: 1.45; margin: 0 0 8px; padding: 7px 9px; border-left: 3px solid var(--edge-hi); background: var(--well); color: var(--ink); }
+        .connect-route .note.warn { border-left-color: var(--warn); }
+        .connect-route .note.bad { border-left-color: var(--stop); }
+        .connect-route .note.ok { border-left-color: var(--go); }
+        .connect-route .url { font-family: var(--mono); font-size: 0.78rem; color: var(--ink-3); overflow-wrap: anywhere; margin: 0 0 8px; }
+        .connect-route .row { display: flex; gap: 6px; flex-wrap: wrap; }
+        .connect-route.off { grid-template-columns: 1fr; }
+        @media (max-width: 520px) { .connect-route { grid-template-columns: 1fr; } .connect-route .qr { width: min(220px, 70vw); justify-self: center; } }
+        .connect-foot { color: var(--ink-2); font-size: 0.9rem; margin: 6px 0 0; }
+        #connectBtn { font-weight: 700; }
+
         /* Paired screens */
         .screens-list { display: flex; flex-direction: column; gap: 4px; }
         .screen-row { display: grid; grid-template-columns: 20px minmax(140px, 1fr) minmax(160px, 260px) auto auto; align-items: center; gap: 10px; padding: 8px 10px; }
@@ -245,6 +271,7 @@
             <div class="stat well"><span class="stat-value" id="totalConnections">0</span><span class="stat-label">connected</span></div>
         </div>
         <nav class="nav-links">
+            <button type="button" id="connectBtn" class="key small lit" onclick="openConnect(this)" hidden>Connect</button>
             <a href="/" id="homeLink" class="key small">Home</a>
             <a href="/admin/clients" id="manageClientsLink" class="key small" style="display:none;">Clients</a>
             <button type="button" id="hiveBtn" class="key small hive-btn" hidden aria-haspopup="dialog" aria-expanded="false" onclick="toggleHiveMenu(this)"></button>
@@ -414,6 +441,7 @@
                     isPlatformAdmin = !!data.isPlatformAdmin;
                     isLocalOperator = !!data.localOperator;
                     document.getElementById('companionBtn').style.display = '';
+                    document.getElementById('connectBtn').hidden = false;
                     // On a Local Show Server laptop there's no account to log out
                     // of, and Home is this page.
                     if (data.localOperator) {
@@ -531,6 +559,7 @@
         // values (and anything else shown in a modal) must not linger in the
         // DOM after it's been dismissed.
         function closeModal() {
+            if (connect) stopConnect();
             document.getElementById('modalOverlay').style.display = 'none';
             document.getElementById('modalContent').innerHTML = '';
             document.removeEventListener('keydown', handleModalKeydown);
@@ -770,6 +799,192 @@
                 danger: true
             }, triggerEl);
             if (ok) openCompanionSetup(document.getElementById('companionBtn'), true);
+        }
+
+        // ---- Connect: one window for every device ----
+        // Starts from what you want to connect, not from where the setting lives.
+        // For a phone, screen or client it shows one QR per ROUTE - each network
+        // the laptop is on, plus the internet - labelled with where the phone has
+        // to be, so nothing has to be chosen or remembered beforehand.
+        const CONNECT_WHAT = {
+            control: { tile: 'A phone or tablet to run the timer', sub: 'Start, pause and change the timer from another device.', who: 'Phone', link: 'controlUrl', pub: 'publicControlUrl',
+                       warn: 'Anyone with this link can run the room.' },
+            display: { tile: 'A screen to show the timer', sub: 'A TV, monitor or tablet facing the speaker.', who: 'Screen', link: 'displayUrl', pub: 'publicDisplayUrl', warn: '' },
+            view:    { tile: 'A client, to watch only', sub: 'Sees the timer and running order; can change nothing.', who: 'Device', link: 'viewUrl', pub: 'publicViewUrl', warn: '' },
+        };
+        const NO_INTERNET_TIP = 'This network has no internet. On the phone or tablet, turn off mobile data before scanning (and if it asks, choose to stay connected to this Wi-Fi). Otherwise it may ignore this network and the page won’t open.';
+        let connect = null; // { view, what, roomId, status, relay, qr, poll }
+
+        async function openConnect(triggerEl) {
+            connect = { view: 'home', what: null, roomId: (roomsData[0] || {}).id || null, status: null, relay: null, qr: {}, poll: null, last: '' };
+            openModal('<div id="connectBody"></div>', triggerEl);
+            document.getElementById('modalBox').classList.add('connect');
+            renderConnect();
+            await refreshConnect();
+            connect.poll = setInterval(refreshConnect, 4000); // ticks appear while the phone is still in hand
+        }
+        function stopConnect() {
+            if (connect && connect.poll) clearInterval(connect.poll);
+            connect = null;
+            document.getElementById('modalBox').classList.remove('connect');
+        }
+        async function refreshConnect() {
+            if (!connect || !document.getElementById('connectBody')) { stopConnect(); return; }
+            if (isLocalOperator) {
+                try {
+                    const [s, r] = await Promise.all([
+                        authFetch('/api/local/status').then((x) => x.json()),
+                        authFetch('/api/local/relay').then((x) => x.json()),
+                    ]);
+                    if (!connect) return;
+                    if (s.ok) connect.status = s;
+                    if (r.ok) connect.relay = r;
+                } catch (err) { /* keep the last reading */ }
+            }
+            // Re-draw only when something changed, so a button isn't swapped under a finger.
+            const sig = JSON.stringify([connect.status && connect.status.networks, connect.relay && connect.relay.state, roomsData.map((r) => [r.id, r.publicControlUrl])]);
+            if (sig !== connect.last) { connect.last = sig; renderConnect(); }
+        }
+        function connectGo(view, what) {
+            connect.view = view; connect.what = what || null;
+            renderConnect();
+            document.getElementById('modalBox').scrollTop = 0;
+        }
+        function connectRoom(id) { connect.roomId = id; renderConnect(); }
+
+        function renderConnect() {
+            const body = document.getElementById('connectBody');
+            if (!body || !connect) return;
+            if (connect.view === 'home') { body.innerHTML = renderConnectHome(); return; }
+            body.innerHTML = renderConnectRoutes();
+            fillConnectQrs();
+        }
+
+        function renderConnectHome() {
+            const tile = (onclick, title, sub) => `<button type="button" class="key connect-tile" onclick="${onclick}"><b>${title}</b><span>${sub}</span></button>`;
+            const tiles = Object.entries(CONNECT_WHAT).map(([k, w]) => tile(`connectGo('routes','${k}')`, w.tile, w.sub));
+            tiles.push(tile('connectCompanion()', 'Companion', 'Buttons on a Stream Deck or other surface, via Bitfocus Companion.'));
+            const hive = document.getElementById('hiveBtn');
+            if (hive && !hive.hidden) tiles.push(tile('connectHive()', 'Hive LED display', 'The CDEther box on this laptop’s network port.'));
+            tiles.push(tile("closeModal(); openAddScreen(document.getElementById('connectBtn'))", 'A screen that stays put', 'Pair a TV or Raspberry Pi once; choose its room from here any time.'));
+            const nets = connect.status && connect.status.networks;
+            const summary = !isLocalOperator ? ''
+                : !nets ? '<p class="connect-foot">Checking this laptop’s networks…</p>'
+                : !nets.length ? '<p class="connect-foot" style="color:var(--warn)"><b>This laptop isn’t on a network.</b> Connect it to your router or Wi-Fi, or use internet links.</p>'
+                : `<p class="connect-foot">This laptop is on: ${nets.map((n) => `<b>${escapeHtml(netLabel(n))}</b> (${n.internet === false ? 'no internet' : n.internet ? 'internet' : n.wifi ? 'Wi-Fi' : 'cable'})`).join(', ')}.${connect.relay && connect.relay.state === 'live' ? ' Internet links are on.' : ''}</p>`;
+            return `<h2 id="modalTitle">Connect</h2>
+                <p>What do you want to connect?</p>
+                <div class="connect-tiles">${tiles.join('')}</div>
+                ${summary}
+                <div class="actions"><button type="button" class="key lit" onclick="closeModal()">Close</button></div>`;
+        }
+
+        function netLabel(n) {
+            if (n.networkName && !/^(network|unidentified network)(\s*\d+)?$/i.test(n.networkName)) return n.wifi ? `Wi-Fi "${n.networkName}"` : `"${n.networkName}" (cable)`;
+            return n.wifi ? 'this Wi-Fi' : 'the cable network (your router or switch)';
+        }
+        function linkOn(url, origin) {
+            try { const u = new URL(url); return origin.replace(/\/$/, '') + u.pathname + u.search; } catch (e) { return url; }
+        }
+        const timeOf = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+        function renderConnectRoutes() {
+            const w = CONNECT_WHAT[connect.what];
+            const room = roomsData.find((r) => r.id === connect.roomId) || roomsData[0];
+            const back = `<div class="connect-back"><button type="button" class="key small flat" onclick="connectGo('home')">← Back</button></div>`;
+            if (!room) return `${back}<h2 id="modalTitle">${w.tile}</h2><p>Make a room first: type a name in “New room name” and press Create room.</p>`;
+            const rooms = roomsData.length < 2 ? '' : `<div class="connect-rooms" role="group" aria-label="Room">${roomsData.map((r) =>
+                `<button type="button" class="key small" aria-pressed="${r.id === room.id}" onclick="connectRoom('${escapeHtml(r.id)}')">${escapeHtml(r.slug)}</button>`).join('')}</div>`;
+            const routes = [];
+            const local = room[w.link];
+            if (isLocalOperator && local) {
+                const nets = (connect.status && connect.status.networks) || [];
+                const ordered = nets.slice().sort((a, b) => (b.reachedAt ? 1 : 0) - (a.reachedAt ? 1 : 0) || (a.internet === false ? -1 : 0) - (b.internet === false ? -1 : 0));
+                for (const n of ordered) routes.push(renderRoute({
+                    title: `${w.who} on ${netLabel(n)}`,
+                    where: `Join the ${w.who.toLowerCase()} to ${netLabel(n)}, then scan.`,
+                    url: linkOn(local, n.url),
+                    notes: [
+                        n.reachedAt ? ['ok', `✓ A device connected on this network at ${timeOf(n.reachedAt)}.`] : null,
+                        n.firewall === 'blocked' ? ['bad', `Windows Firewall is blocking other devices on this network. <button type="button" class="key small lit-go" onclick="allowThroughFirewall(this).then(() => refreshConnect())">Allow through firewall</button>`] : null,
+                        n.internet === false ? ['warn', NO_INTERNET_TIP] : null,
+                        n.wifi && n.internet && n.category === 'Public' && !n.reachedAt ? ['warn', 'Venue and hotel Wi-Fi often stops devices reaching each other. If the page won’t open, use the internet route below, or your own router.'] : null,
+                    ],
+                }));
+                if (!nets.length) routes.push(`<div class="well connect-route off"><div><h3>No network</h3><p class="where">This laptop isn’t on a network, so only the internet route can work.</p></div></div>`);
+            }
+            routes.push(renderInternetRoute(room, w));
+            const screenTip = connect.what === 'display'
+                ? `<p class="connect-foot">For a screen that stays in place, <a href="#" onclick="closeModal(); openAddScreen(document.getElementById('connectBtn')); return false;">pair it once</a> instead: it then follows whichever room you choose.</p>` : '';
+            return `${back}<h2 id="modalTitle">${w.tile}</h2>
+                ${rooms}
+                <p>${isLocalOperator ? 'Scan the code that matches where the ' + w.who.toLowerCase() + ' is.' : 'Scan the code, or copy the link.'} ${w.warn}</p>
+                ${routes.join('')}
+                ${screenTip}
+                <div class="actions"><button type="button" class="key lit" onclick="closeModal()">Close</button></div>`;
+        }
+
+        function renderInternetRoute(room, w) {
+            const url = isLocalOperator ? room[w.pub] : room[w.link];
+            if (url) {
+                return renderRoute({
+                    title: isLocalOperator ? `${w.who} with internet, anywhere` : `${w.who} link`,
+                    where: isLocalOperator ? 'Works on mobile data or any Wi-Fi with internet, using this laptop’s internet connection.' : 'Works on any device with internet.',
+                    url, notes: [],
+                });
+            }
+            if (!isLocalOperator) return '';
+            const r = connect.relay || {};
+            const nets = (connect.status && connect.status.networks) || [];
+            const laptopOnline = nets.some((n) => n.internet);
+            const state = r.enabled && r.state !== 'live'
+                ? `<p class="note warn">${escapeHtml(r.error || 'Connecting to foxytimer.com…')}</p>`
+                : `<p class="note">${laptopOnline ? 'This laptop has internet, so this works now: turn on internet links and a code appears here.' : 'Needs internet on this laptop (venue Wi-Fi, or a phone hotspot), as well as on the phone.'}</p>`;
+            return `<div class="well connect-route off"><div>
+                <h3>${w.who} with internet, anywhere</h3>
+                <p class="where">For a phone on mobile data or the venue Wi-Fi: the most reliable route when the laptop has internet.</p>
+                ${state}
+                ${r.enabled ? '' : `<div class="row"><button type="button" class="key small lit-go" onclick="toggleRelay(this).then(() => setTimeout(refreshConnect, 1800))">Turn on internet links</button></div>`}
+            </div></div>`;
+        }
+
+        function renderRoute({ title, where, url, notes }) {
+            const n = notes.filter(Boolean).map(([cls, html]) => `<p class="note ${cls}">${html}</p>`).join('');
+            return `<div class="well connect-route">
+                <div class="qr" data-qr="${escapeHtml(url)}" aria-hidden="true">${connect.qr[url] || ''}</div>
+                <div>
+                    <h3>${escapeHtml(title)}</h3>
+                    <p class="where">${where}</p>
+                    ${n}
+                    <p class="url">${escapeHtml(url)}</p>
+                    <div class="row"><button type="button" class="key small" data-url="${escapeHtml(url)}" onclick="copyConnectLink(this)">Copy link</button></div>
+                </div>
+            </div>`;
+        }
+        async function copyConnectLink(btn) {
+            try { await navigator.clipboard.writeText(btn.dataset.url); flashCopied(btn); }
+            catch (error) { console.error('Copy failed:', error); }
+        }
+        function fillConnectQrs() {
+            document.querySelectorAll('#connectBody [data-qr]').forEach(async (box) => {
+                const url = box.dataset.qr;
+                if (connect.qr[url]) { box.innerHTML = connect.qr[url]; return; }
+                try {
+                    const response = await authFetch('/api/qr', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: url }) });
+                    const data = await response.json();
+                    if (!data.ok || !connect) return;
+                    connect.qr[url] = data.svg;
+                    document.querySelectorAll('#connectBody [data-qr]').forEach((b) => { if (b.dataset.qr === url) b.innerHTML = data.svg; });
+                } catch (err) { box.textContent = 'QR code unavailable'; }
+            });
+        }
+        function connectCompanion() {
+            closeModal();
+            openCompanionSetup(document.getElementById('companionBtn'));
+        }
+        function connectHive() {
+            closeModal();
+            toggleHiveMenu(document.getElementById('hiveBtn'));
         }
 
         // ---- "This laptop" panel (Foxy Timer for Windows) ----
