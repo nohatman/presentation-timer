@@ -918,7 +918,7 @@
                 ? `<p class="connect-foot">For a screen that stays in place, <a href="#" onclick="closeModal(); openAddScreen(document.getElementById('connectBtn')); return false;">pair it once</a> instead: it then follows whichever room you choose.</p>` : '';
             return `${back}<h2 id="modalTitle">${w.tile}</h2>
                 ${rooms}
-                <p>${isLocalOperator ? 'Scan the code that matches where the ' + w.who.toLowerCase() + ' is. Your own network comes first: it keeps working even if the internet drops. The internet route is last.' : 'Scan the code, or copy the link.'} ${w.warn}</p>
+                <p>${isLocalOperator ? 'Scan the code that matches where the ' + w.who.toLowerCase() + ' is. They’re in order of preference: your own network at the top keeps working even if the internet drops; the internet route at the bottom is the backup.' : 'Scan the code, or copy the link.'} ${w.warn}</p>
                 ${routes.join('')}
                 ${screenTip}
                 <div class="actions"><button type="button" class="key lit" onclick="closeModal()">Close</button></div>`;
