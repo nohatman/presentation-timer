@@ -497,6 +497,13 @@
         .rundown-form-actions { display: flex; gap: 8px; flex-wrap: wrap; }
         .rundown-form-actions .button { flex: 1 1 auto; }
         .rundown-msg { font-size: 0.95rem; white-space: pre-wrap; }
+        /* Resize handle under the running order list: a full-width strip with a
+           grip, big enough to grab with a finger. */
+        .rundown-resize { height: 18px; margin: 2px 0 8px; display: flex; align-items: center; justify-content: center;
+                          cursor: ns-resize; touch-action: none; border-radius: var(--radius); user-select: none; }
+        .rundown-resize span { width: 48px; height: 5px; border-radius: 3px; background: var(--ink-3); opacity: 0.6; }
+        .rundown-resize:hover span, .rundown-resize:focus-visible span, .rundown-resize.dragging span { opacity: 1; background: var(--ink-2); }
+        .rundown-resize:hover, .rundown-resize.dragging { background: var(--well); }
         .rundown-msg:empty { display: none; }
         .rundown-msg.error { color: #ff8a80; }
         .rundown-msg.ok { color: var(--go); }
@@ -1757,7 +1764,11 @@
                     <small style="display:block;margin-top:6px;color:var(--ink-2);font-size:0.88rem;">↑↓ or Prev/Next to browse · Take or Enter to load to display · Space starts/pauses</small>
                 </div>
                 <!-- Scrollable speaker list -->
-                <div id="rundownList" style="max-height:260px;overflow-y:auto;margin-bottom:8px;"></div>
+                <div id="rundownList" style="max-height:260px;overflow-y:auto;"></div>
+                <!-- Drag to make the list taller or shorter (remembered on this device);
+                     double-click / double-tap to switch between the usual size and tall. -->
+                <div id="rundownResize" class="rundown-resize" role="separator" aria-orientation="horizontal"
+                     aria-label="Drag to resize the running order" title="Drag to resize · double-click: tall / normal" tabindex="0"><span></span></div>
                 <!-- Add one item. Nothing is added until Add; Cancel leaves the list as it was. -->
                 <div id="rundownAddForm" class="well rundown-form" hidden>
                     <div class="rundown-form-title">Add to the running order</div>
@@ -3829,6 +3840,7 @@
             const open  = panel.style.display !== 'none';
             panel.style.display = open ? 'none' : 'block';
             icon.textContent = open ? '▶' : '▼';
+            if (!open) { rundownFollow = { live: -2, sel: -2 }; renderRundownList(); } // open on the live item
         }
 
         function escapeAttr(str) {
@@ -3931,6 +3943,81 @@
                 focusRundownIndex = null;
                 if (target) { target.focus(); target.scrollIntoView({ block: 'nearest' }); }
             }
+            // Follow the show: when the live or selected item changes (Enter / Take
+            // / Companion / another control page), keep both in view - live first,
+            // then the selected one, which is what you press next. Only on a change,
+            // so a hand-scrolled list isn't pulled back every second.
+            const liveIdx = Number.isInteger(currentState.rundownIndex) ? currentState.rundownIndex : -1;
+            // (A folded-away list has no size to scroll yet: leave it for the next
+            // render after it opens.)
+            if (list.clientHeight > 0 && (liveIdx !== rundownFollow.live || currentRundownIndex !== rundownFollow.sel)) {
+                rundownFollow = { live: liveIdx, sel: currentRundownIndex };
+                const rows = list.children;
+                if (rows[liveIdx]) keepRowInView(list, rows[liveIdx]);
+                if (rows[currentRundownIndex]) keepRowInView(list, rows[currentRundownIndex]);
+            }
+        }
+        let rundownFollow = { live: -1, sel: -1 };
+
+        // Running order height: drag the handle under the list. Remembered on this
+        // device; double-click (or double-tap) flips between the usual 260px and
+        // tall (most of the screen) for running the show from the list.
+        (function setUpRundownResize() {
+            const KEY = 'foxyRundownHeight', NORMAL = 260, MIN = 120;
+            const list = document.getElementById('rundownList');
+            const grip = document.getElementById('rundownResize');
+            if (!list || !grip) return;
+            const maxH = () => Math.max(MIN, Math.round(window.innerHeight * 0.85));
+            const apply = (h, save) => {
+                h = Math.round(Math.min(maxH(), Math.max(MIN, h)));
+                list.style.maxHeight = h + 'px';
+                if (save) { try { localStorage.setItem(KEY, String(h)); } catch (e) {} }
+                return h;
+            };
+            const saved = Number(localStorage.getItem(KEY));
+            if (saved) apply(saved, false);
+            let startY = 0, startH = 0, moved = false, lastTap = 0;
+            grip.addEventListener('pointerdown', (e) => {
+                startY = e.clientY; startH = list.getBoundingClientRect().height || NORMAL; moved = false;
+                // While dragging, the list is as tall as the handle says even if it
+                // holds fewer items, so the handle stays under the finger.
+                list.style.minHeight = startH + 'px';
+                grip.setPointerCapture(e.pointerId); grip.classList.add('dragging'); e.preventDefault();
+            });
+            grip.addEventListener('pointermove', (e) => {
+                if (!grip.classList.contains('dragging')) return;
+                if (Math.abs(e.clientY - startY) > 3) moved = true;
+                const h = apply(startH + e.clientY - startY, false);
+                list.style.minHeight = h + 'px';
+            });
+            const end = (e) => {
+                if (!grip.classList.contains('dragging')) return;
+                grip.classList.remove('dragging'); list.style.minHeight = '';
+                if (moved) { apply(parseFloat(list.style.maxHeight), true); return; }
+                const now = Date.now();
+                if (now - lastTap < 400) { toggleTall(); lastTap = 0; } else lastTap = now;
+            };
+            grip.addEventListener('pointerup', end);
+            grip.addEventListener('pointercancel', end);
+            const toggleTall = () => {
+                const cur = parseFloat(list.style.maxHeight) || NORMAL;
+                apply(cur > NORMAL + 40 ? NORMAL : maxH(), true);
+                if (cur <= NORMAL + 40) list.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            };
+            grip.addEventListener('keydown', (e) => { // keyboard: arrows resize, Enter flips
+                const cur = parseFloat(list.style.maxHeight) || NORMAL;
+                if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); apply(cur + 40, true); }
+                else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); apply(cur - 40, true); }
+                else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); toggleTall(); }
+            });
+        })();
+        // Scroll the list (never the page) just enough to show the row, plus a
+        // little of the next row so you can see what comes after it.
+        function keepRowInView(list, row) {
+            const l = list.getBoundingClientRect(), r = row.getBoundingClientRect();
+            const margin = Math.min(24, r.height / 2);
+            if (r.top < l.top) list.scrollTop -= l.top - r.top + margin;
+            else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom + margin;
         }
 
         // Keyboard (Tab / Shift+Tab) focus into a rundown time field selects only the
@@ -3990,9 +4077,7 @@
                 currentRundownIndex = next;
             }
             shareRundownSelection();
-            renderRundownList();
-            const rows = document.querySelectorAll('#rundownList > div');
-            if (rows[currentRundownIndex]) rows[currentRundownIndex].scrollIntoView({ block: 'nearest' });
+            renderRundownList(); // scrolls the selected row into view
         }
 
         function takeCurrentRundownItem() {
