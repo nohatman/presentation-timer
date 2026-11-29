@@ -842,7 +842,7 @@
                 } catch (err) { /* keep the last reading */ }
             }
             // Re-draw only when something changed, so a button isn't swapped under a finger.
-            const sig = JSON.stringify([connect.status && connect.status.networks, connect.relay && connect.relay.state, roomsData.map((r) => [r.id, r.publicControlUrl])]);
+            const sig = JSON.stringify([connect.status && connect.status.networks, connect.relay && [connect.relay.state, connect.relay.lastDeviceAt], roomsData.map((r) => [r.id, r.publicControlUrl])]);
             if (sig !== connect.last) { connect.last = sig; renderConnect(); }
         }
         function connectGo(view, what) {
@@ -918,7 +918,7 @@
                 ? `<p class="connect-foot">For a screen that stays in place, <a href="#" onclick="closeModal(); openAddScreen(document.getElementById('connectBtn')); return false;">pair it once</a> instead: it then follows whichever room you choose.</p>` : '';
             return `${back}<h2 id="modalTitle">${w.tile}</h2>
                 ${rooms}
-                <p>${isLocalOperator ? 'Scan the code that matches where the ' + w.who.toLowerCase() + ' is.' : 'Scan the code, or copy the link.'} ${w.warn}</p>
+                <p>${isLocalOperator ? 'Scan the code that matches where the ' + w.who.toLowerCase() + ' is. Your own network comes first: it keeps working even if the internet drops. The internet route is last.' : 'Scan the code, or copy the link.'} ${w.warn}</p>
                 ${routes.join('')}
                 ${screenTip}
                 <div class="actions"><button type="button" class="key lit" onclick="closeModal()">Close</button></div>`;
@@ -926,23 +926,30 @@
 
         function renderInternetRoute(room, w) {
             const url = isLocalOperator ? room[w.pub] : room[w.link];
+            const r = connect.relay || {};
             if (url) {
                 return renderRoute({
-                    title: isLocalOperator ? `${w.who} with internet, anywhere` : `${w.who} link`,
-                    where: isLocalOperator ? 'Works on mobile data or any Wi-Fi with internet, using this laptop’s internet connection.' : 'Works on any device with internet.',
-                    url, notes: [],
+                    title: isLocalOperator ? `${w.who} over the internet` : `${w.who} link`,
+                    where: isLocalOperator
+                        ? 'For a phone on mobile data or the venue Wi-Fi. It goes through foxytimer.com, so it needs internet on this laptop and on the phone, and pauses if either connection drops. Your own network above doesn’t depend on the internet.'
+                        : 'Works on any device with internet.',
+                    url,
+                    notes: !isLocalOperator ? [] : [
+                        r.lastDeviceAt ? ['ok', `✓ A device connected over the internet at ${timeOf(r.lastDeviceAt)}.`] : null,
+                        r.state === 'live' ? ['ok', 'This laptop is connected to foxytimer.com.']
+                            : ['bad', escapeHtml(r.error || 'This laptop isn’t connected to foxytimer.com right now. It keeps trying; check the laptop’s internet.')],
+                    ],
                 });
             }
             if (!isLocalOperator) return '';
-            const r = connect.relay || {};
             const nets = (connect.status && connect.status.networks) || [];
             const laptopOnline = nets.some((n) => n.internet);
             const state = r.enabled && r.state !== 'live'
                 ? `<p class="note warn">${escapeHtml(r.error || 'Connecting to foxytimer.com…')}</p>`
                 : `<p class="note">${laptopOnline ? 'This laptop has internet, so this works now: turn on internet links and a code appears here.' : 'Needs internet on this laptop (venue Wi-Fi, or a phone hotspot), as well as on the phone.'}</p>`;
             return `<div class="well connect-route off"><div>
-                <h3>${w.who} with internet, anywhere</h3>
-                <p class="where">For a phone on mobile data or the venue Wi-Fi: the most reliable route when the laptop has internet.</p>
+                <h3>${w.who} over the internet</h3>
+                <p class="where">For a phone on mobile data or the venue Wi-Fi, when it can’t join your own network. It goes through foxytimer.com, so it needs internet on this laptop and on the phone.</p>
                 ${state}
                 ${r.enabled ? '' : `<div class="row"><button type="button" class="key small lit-go" onclick="toggleRelay(this).then(() => setTimeout(refreshConnect, 1800))">Turn on internet links</button></div>`}
             </div></div>`;

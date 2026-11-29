@@ -24,6 +24,10 @@ function createRelayAgent({ db, port, onlineUrl, getRooms, fetchImpl = fetch, lo
   let links = {};          // local room id -> { controlUrl, displayUrl } (public)
   let state = 'off';       // off | connecting | live | offline | error
   let lastError = null;
+  let lastDeviceAt = null; // a phone/screen last opened a room over the internet
+  // Times on these lines, so a drop at a venue can be matched to what happened.
+  const stamp = () => new Date().toLocaleTimeString('en-GB');
+  let loggedOffline = false;
   const proxies = new Map();      // panelKey -> { local, localId }
   const localToPanel = new Map(); // local socket id -> panelKey
 
@@ -31,7 +35,7 @@ function createRelayAgent({ db, port, onlineUrl, getRooms, fetchImpl = fetch, lo
   const secret = () => db.getMeta('relay_secret') || null;
 
   function status() {
-    return { enabled: enabled(), state, error: lastError, links, onlineUrl };
+    return { enabled: enabled(), state, error: lastError, links, onlineUrl, lastDeviceAt };
   }
 
   async function register() {
@@ -73,9 +77,16 @@ function createRelayAgent({ db, port, onlineUrl, getRooms, fetchImpl = fetch, lo
     socket = ioClient(`${onlineUrl}/relay`, {
       auth: { secret: secret() }, transports: ['websocket'], reconnection: true, reconnectionDelayMax: 10000,
     });
-    socket.on('connect', () => { state = 'connecting'; lastError = null; publish(); log('🌍 Connected to Foxy Timer Online for public links'); });
-    socket.on('connect_error', (err) => { state = 'offline'; lastError = `No connection to Foxy Timer Online (${err.message}). Local links still work; it keeps trying.`; });
-    socket.on('disconnect', () => { if (state !== 'off') state = 'offline'; closeAllProxies(); });
+    socket.on('connect', () => { state = 'connecting'; lastError = null; loggedOffline = false; publish(); log(`🌍 ${stamp()} Connected to Foxy Timer Online for public links`); });
+    socket.on('connect_error', (err) => {
+      state = 'offline'; lastError = `No connection to Foxy Timer Online (${err.message}). Local links still work; it keeps trying.`;
+      if (!loggedOffline) { loggedOffline = true; log(`🌍 ${stamp()} Can't reach Foxy Timer Online (${err.message}); retrying`); }
+    });
+    socket.on('disconnect', (reason) => {
+      if (state !== 'off') state = 'offline';
+      closeAllProxies();
+      if (enabled()) log(`🌍 ${stamp()} Lost the connection to Foxy Timer Online (${reason}); reconnecting`);
+    });
     socket.on('relayError', async () => {
       // Online doesn't know this laptop (e.g. its records were reset): register again once.
       db.setMeta('relay_secret', '');
@@ -110,6 +121,8 @@ function createRelayAgent({ db, port, onlineUrl, getRooms, fetchImpl = fetch, lo
 
   function openProxy(msg) {
     if (!msg || typeof msg.panelKey !== 'string') return;
+    lastDeviceAt = Date.now();
+    log(`📱 ${stamp()} A device opened a room over the internet`);
     closeProxy(msg.panelKey);
     if (proxies.size >= MAX_PUBLIC_PANELS) {
       socket.emit('panelRefused', { panelKey: msg.panelKey, message: 'Too many people are using public links for this show right now.' });
