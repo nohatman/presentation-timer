@@ -1776,8 +1776,8 @@
                      changes until Add to the list or Replace the list. -->
                 <div id="rundownImportPanel" class="well rundown-form" hidden>
                     <div class="rundown-form-title">Import a running order</div>
-                    <div class="rundown-form-hint">One per line: the name, a comma, then the time, e.g. <code style="color:var(--info);">Jane Smith, 20:00</code> or <code style="color:var(--info);">Jane Smith, 20</code> for minutes. Cells copied from Excel or Google Sheets work too: name in one column, time in the next.</div>
-                    <textarea id="rundownImportText" spellcheck="false" style="height:120px;"
+                    <div class="rundown-form-hint">One per line: the name, a comma, then the time, e.g. <code style="color:var(--info);">Jane Smith, 20:00</code> or <code style="color:var(--info);">Jane Smith, 20</code> for minutes. Or copy the cells straight from Excel or Google Sheets and paste them here: a time column (minutes, or MM:SS) and a name column, either way round. They're tidied into lines for you to check.</div>
+                    <textarea id="rundownImportText" spellcheck="false" style="height:120px;" onpaste="pasteSpreadsheetCells(event)"
                               placeholder="Jane Smith, 20:00&#10;Panel Discussion, 45:00&#10;Priya Shah, 30:00"></textarea>
                     <div class="rundown-form-actions">
                         <button type="button" class="button secondary" onclick="document.getElementById('rundownImportFile').click()">Choose a CSV or Excel file…</button>
@@ -4190,6 +4190,26 @@
             el.className = 'rundown-msg ' + (isError ? 'error' : 'ok');
         }
 
+        // Cells pasted from a spreadsheet are tidied into "Name, MM:SS" lines in
+        // the box straight away, so what will be imported is what you see. Rows
+        // with a problem leave the paste as it was and say which ones.
+        function pasteSpreadsheetCells(event) {
+            const text = event.clipboardData && event.clipboardData.getData('text/plain');
+            if (!text || !/\S[^\S\r\n]*\t[^\S\r\n]*\S/.test(text)) return; // ordinary text: paste as normal
+            const result = RundownText.parse(text);
+            if (result.errors.length || !result.items.length) return; // Add/Replace will list the problems
+            event.preventDefault();
+            const box = event.target;
+            const tidy = RundownText.format(result.items);
+            const before = box.value.slice(0, box.selectionStart), after = box.value.slice(box.selectionEnd);
+            const joinBefore = before && !/\n$/.test(before) ? '\n' : '';
+            const joinAfter = after && !/^\n/.test(after) ? '\n' : '';
+            box.value = before + joinBefore + tidy + joinAfter + after;
+            const notes = result.warnings.filter((w) => !/heading/.test(w.message)).map((w) => `  ${w.message}`);
+            setImportMsg(`Read ${result.items.length} item${result.items.length === 1 ? '' : 's'} from the spreadsheet.` +
+                (notes.length ? ' Check these, then press Add to the list or Replace the list:\n' + notes.join('\n') : ' Check them, then press Add to the list or Replace the list.'), false);
+        }
+
         // mode: 'append' (Add to the list) or 'replace' (Replace the list).
         async function importRundownList(mode) {
             const text = document.getElementById('rundownImportText').value;
@@ -4262,7 +4282,7 @@
                     rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
                 } else {
                     const text = await file.text();
-                    rows = text.includes('\t') && !text.includes(',') ? text.split(/\r\n|\r|\n/).map((l) => l.split('\t')) : RundownText.csvRows(text);
+                    rows = RundownText.csvRows(text, text.includes('\t') && !text.includes(',') ? '\t' : undefined);
                 }
                 const result = RundownText.parseRows(rows);
                 if (result.errors.length) {

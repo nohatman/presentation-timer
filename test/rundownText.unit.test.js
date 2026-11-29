@@ -33,10 +33,31 @@ test('parse: blank lines, whitespace, CRLF, BOM and a missing final newline are 
 
 test('parse: malformed times are reported per line (1-based, counting blank lines) and never guessed', () => {
   const r = RT.parse('Good, 10:00\n\nBad seconds, 5:75\nWords, abc\nNegative, -5\nZero, 0\nToo long, 99999:00\nSmith, John');
-  assert.deepEqual(r.items.map((i) => i.name), ['Good']);
-  assert.deepEqual(r.errors.map((e) => e.line), [3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(r.items.map((i) => i.name), ['Good', 'Zero']); // 0 = a cue with no running time
+  assert.equal(r.items[1].durationMs, 0);
+  assert.deepEqual(r.errors.map((e) => e.line), [3, 4, 5, 7, 8]);
   assert.match(r.errors[0].message, /5:75/);
-  assert.match(r.errors[5].message, /John/);
+  assert.match(r.errors[4].message, /John/);
+});
+
+test('spreadsheet paste: minutes in the first column, cells with line breaks, 0, and clock-like times flagged', () => {
+  const paste = '60\t"Client Rehearsals\nRegistration and networking breakfast"\r\n0\tClearance\r\n'
+    + '15\t"Opening: Welcome to Rome\n"\r\n2\t"Emcee announces lunch\n explains the breakouts"\r\n'
+    + '13:45\tLunch\r\n60\tBreakout rotation 1\r\n';
+  const r = RT.parse(paste);
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.items, [
+    item('Client Rehearsals Registration and networking breakfast', 60), item('Clearance', 0),
+    item('Opening: Welcome to Rome', 15), item('Emcee announces lunch explains the breakouts', 2),
+    item('Lunch', 13, 45), item('Breakout rotation 1', 60),
+  ]);
+  assert.equal(r.warnings.length, 1);
+  assert.equal(r.warnings[0].line, 5);
+  assert.match(r.warnings[0].message, /13:45/);
+  // The same rows with the name first still work, and a lone M:SS column is not flagged.
+  const nameFirst = RT.parse('Jane\t20:00\nPanel\t45:00\n');
+  assert.deepEqual(nameFirst.items, [item('Jane', 20), item('Panel', 45)]);
+  assert.deepEqual(nameFirst.warnings, []);
 });
 
 test('parse: a trailing comma with no time keeps the default duration (as before); empty name is allowed', () => {

@@ -15,7 +15,9 @@
 //
 // Spreadsheets: cells copied from Excel / Google Sheets arrive tab-separated,
 // and CSV / Excel files arrive as rows of cells. For those, the time is the
-// right-most cell that reads as a time and the name is the cells before it.
+// right-most cell that reads as a time (or, failing that, the first cell: many
+// running orders put the minutes first) and the name is the other cells. A
+// cell with a line break inside arrives "quoted", like CSV.
 // A first row that is plainly a heading ("Name, Duration") is skipped.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -49,7 +51,7 @@
     m = /^\d+(\.\d+)?$/.exec(t);
     if (m) {
       const mins = parseFloat(t);
-      if (!(mins > 0) || mins > MAX_MINUTES) return null;
+      if (!(mins >= 0) || mins > MAX_MINUTES) return null; // 0 = a cue with no running time
       return Math.round(mins * 60) * 1000;
     }
     return null;
@@ -82,12 +84,16 @@
 
   // One spreadsheet row (array of cells) into result.
   function addRow(result, cells, lineNo) {
-    const c = cells.map((x) => String(x == null ? '' : x).replace(/[\r\n]+/g, ' ').trim()).filter(Boolean);
+    const c = cells.map((x) => String(x == null ? '' : x).replace(/\s*[\r\n]+\s*/g, ' ').trim()).filter(Boolean);
     if (!c.length) { result.blankLines += 1; return; }
     let at = -1, durationMs = DEFAULT_MS;
     for (let i = c.length - 1; i >= 1; i--) {
       const ms = parseDuration(c[i]);
       if (ms !== null) { at = i; durationMs = ms; break; }
+    }
+    if (at === -1 && c.length > 1) { // time first: "60 | Keynote"
+      const ms = parseDuration(c[0]);
+      if (ms !== null) { at = 0; durationMs = ms; }
     }
     if (at === -1 && c.length > 1) {
       if (!result.items.length && !result.errors.length && isHeading(c[0], c[c.length - 1])) {
@@ -97,23 +103,40 @@
       result.errors.push({ line: lineNo, text: c.join(' | '), message: `no time found in "${c.join(' | ')}" - put the time (MM:SS or minutes) in the column after the name` });
       return;
     }
-    addItem(result, lineNo, (at === -1 ? c : c.slice(0, at)).join(' - '), durationMs);
+    const nameCells = at === -1 ? c : at === 0 ? c.slice(1) : c.slice(0, at);
+    addItem(result, lineNo, nameCells.join(' - '), durationMs);
+    if (at !== -1) (result.timeCells = result.timeCells || []).push({ line: lineNo, text: c[at], name: result.items[result.items.length - 1].name });
+  }
+
+  // A column of plain minutes ("60", "15") with the odd "13:45" in it: that one
+  // is probably a time of day, not 13 min 45 s. Say so; the row still imports.
+  function flagClockTimes(result) {
+    const cells = result.timeCells || [];
+    delete result.timeCells;
+    const minutes = cells.filter((t) => /^\d+(\.\d+)?$/.test(t.text)).length;
+    if (minutes < 2) return;
+    cells.filter((t) => /^\d{1,2}:\d{2}$/.test(t.text)).forEach((t) => {
+      const [m, sec] = t.text.split(':');
+      result.warnings.push({ line: t.line, message: `${t.name || 'Row ' + t.line}: "${t.text}" was read as ${Number(m)} min ${Number(sec)} s. If it's a time of day, change it to the length in minutes` });
+    });
   }
 
   // Rows of cells (a CSV or Excel file) -> same result shape as parse().
   function parseRows(rows) {
     const result = { items: [], errors: [], warnings: [], blankLines: 0 };
     (rows || []).forEach((row, i) => addRow(result, Array.isArray(row) ? row : [row], i + 1));
+    flagClockTimes(result);
     return result;
   }
 
   // CSV text -> rows of cells. Handles quoted fields ("Smith, John"), doubled
   // quotes, CRLF and a BOM. Semicolons are the separator when a file uses them
   // instead of commas (Excel does in many European locales).
-  function csvRows(text) {
+  // sep: force a separator ('\t' for cells copied from a spreadsheet).
+  function csvRows(text, sep) {
     const t = String(text == null ? '' : text).replace(/^\uFEFF/, '');
     const firstLine = t.split(/\r\n|\r|\n/, 1)[0] || '';
-    const sep = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ';' : ',';
+    sep = sep || ((firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ';' : ',');
     const rows = [];
     let row = [], cell = '', quoted = false;
     for (let i = 0; i < t.length; i++) {
@@ -144,6 +167,10 @@
   // per-line ({ line, text, message }, line is 1-based in the pasted text); a
   // caller must treat any error as "do not apply".
   function parse(text) {
+    // Cells copied from a spreadsheet: read as rows of cells, so a cell with a
+    // line break inside (copied as "quoted" text) stays one item.
+    // (A tab between two bits of text; a tab that only indents a line doesn't count.)
+    if (/\S[^\S\r\n]*\t[^\S\r\n]*\S/.test(String(text == null ? '' : text))) return parseRows(csvRows(text, '\t'));
     const result = { items: [], errors: [], warnings: [], blankLines: 0 };
     const lines = String(text == null ? '' : text).replace(/^﻿/, '').split(/\r\n|\r|\n/);
     lines.forEach((raw, i) => {
