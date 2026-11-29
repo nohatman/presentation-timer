@@ -48,7 +48,7 @@ const io = socketIo(server, {
 // Enable CORS for all routes
 app.use(cors());
 app.use(express.json());
-app.use((req, res, next) => { noteRemotePeer(req.socket.remoteAddress); next(); });
+app.use((req, res, next) => { noteRemotePeer(req.socket.remoteAddress, req.socket.localAddress); next(); });
 
 // Serve static files with cache-control (avoid stale HTML after deploy)
 app.use(express.static(path.join(__dirname, 'public'), {
@@ -371,7 +371,7 @@ function attachTimerState(req, res, next) {
 // (control or display), resolved against the database. Nothing client-declared
 // (room name, "type" param) is ever trusted.
 io.on('connection', (socket) => {
-  noteRemotePeer(socket.handshake.address);
+  noteRemotePeer(socket.handshake.address, socket.request && socket.request.socket && socket.request.socket.localAddress);
   if (socket.handshake.auth && socket.handshake.auth.screenToken) return handleScreenSocket(socket);
   const token = (socket.handshake.auth && socket.handshake.auth.token) || socket.handshake.query.token;
   if (relayHub) {
@@ -2455,20 +2455,28 @@ app.post('/api/companion/new-key', auth.requireDashboardAuth, requireOnlineSessi
 // Windows Firewall lets other devices in (checked in the background and cached
 // - it takes a couple of seconds - so it never holds up anything else), and
 // Stop / Restart. Laptop-only, like the Companion details.
-let firewallCache = { at: 0, alias: null, result: null, pending: null };
+// One check covers every network the laptop is on (each can be Public or
+// Private, with or without internet).
+let firewallCache = { at: 0, result: null, pending: null };
 const FIREWALL_CACHE_MS = 20000;
 
-function firewallStatus(alias, { refresh = false } = {}) {
-  const fresh = firewallCache.result && firewallCache.alias === alias && Date.now() - firewallCache.at < FIREWALL_CACHE_MS;
+function firewallAll({ refresh = false } = {}) {
+  const fresh = firewallCache.result && Date.now() - firewallCache.at < FIREWALL_CACHE_MS;
   if (fresh && !refresh) return Promise.resolve(firewallCache.result);
   if (firewallCache.pending) return firewallCache.pending;
-  firewallCache.pending = firewall.checkFirewall(process.execPath, alias)
-    .catch(() => ({ state: 'unknown', reason: 'check-failed' }))
+  firewallCache.pending = firewall.checkFirewallAll(process.execPath)
+    .catch(() => ({ ok: false, byAlias: {} }))
     .then((result) => {
-      firewallCache = { at: Date.now(), alias, result, pending: null };
+      firewallCache = { at: Date.now(), result, pending: null };
       return result;
     });
   return firewallCache.pending;
+}
+const UNKNOWN_FIREWALL = { state: 'unknown', reason: 'check-failed', networkName: null, category: null, internet: null };
+async function firewallStatus(alias, opts) {
+  const all = await firewallAll(opts);
+  if (!all.ok) return UNKNOWN_FIREWALL;
+  return all.byAlias[alias] || { ...UNKNOWN_FIREWALL, reason: 'no-network-profile' };
 }
 
 // Proof that another device really reached this laptop. The firewall check
@@ -2477,11 +2485,17 @@ function firewallStatus(alias, { refresh = false } = {}) {
 // dashboard says "not tested yet" until a phone, screen or Companion PC gets
 // through, and offers /check (QR on the dashboard) to test with a phone.
 let lastRemoteDevice = null; // { at, address }
-function noteRemotePeer(address) {
+// ...and which of the laptop's own addresses it came in on, so each network
+// can show its own tick. laptop address -> time
+const reachedByLocal = new Map();
+function noteRemotePeer(address, localAddress) {
   if (!LOCAL_MODE || !address) return;
-  if (lastRemoteDevice && Date.now() - lastRemoteDevice.at < 10000) return;
+  const local = localAddress ? String(localAddress).replace(/^::ffff:/, '') : null;
+  const now = Date.now();
+  if (lastRemoteDevice && now - lastRemoteDevice.at < 10000 && (!local || now - (reachedByLocal.get(local) || 0) < 10000)) return;
   if (auth.isThisMachineAddress(address)) return;
-  lastRemoteDevice = { at: Date.now(), address: String(address).replace(/^::ffff:/, '') };
+  lastRemoteDevice = { at: now, address: String(address).replace(/^::ffff:/, '') };
+  if (local) reachedByLocal.set(local, now);
 }
 
 app.get('/check', (req, res) => {
@@ -2520,7 +2534,22 @@ async function laptopStatus(req, opts) {
     addressChoice: lan.preferred && !lan.preferredMissing ? lan.preferred : null, // null = automatic
     addressChoiceMissing: lan.preferredMissing ? lan.preferred : null,
     firewall: lan.primary ? await firewallStatus(lan.primary.name, opts) : { state: 'unknown', reason: 'no-network' },
-    remoteDevice: lastRemoteDevice
+    remoteDevice: lastRemoteDevice,
+    // Every real network, for the Connect window: one route (and QR) each.
+    // networkName = Windows' name for it (the Wi-Fi name, or e.g. "Network 2"
+    // for a cable); internet = Windows' own reading; reachedAt = a phone or
+    // screen got through to the laptop on this network.
+    networks: await Promise.all(lan.candidates.filter((c) => !c.virtual).map(async (c) => {
+      const fw = await firewallStatus(c.name, opts);
+      return {
+        adapter: c.name, address: c.address, url: `http://${c.address}:${port}`,
+        wifi: /wi-?fi|wlan|wireless/i.test(c.name),
+        networkName: fw.networkName || null, category: fw.category || null,
+        internet: typeof fw.internet === 'boolean' ? fw.internet : null,
+        firewall: fw.state, chosen: c === lan.primary,
+        reachedAt: reachedByLocal.get(c.address) || null,
+      };
+    }))
   };
 }
 

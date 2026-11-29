@@ -5,7 +5,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { evaluate } = require('../tools/local-server/lib/firewall');
+const firewall = require('../tools/local-server/lib/firewall');
+const { evaluate } = firewall;
 
 const wifi = (category) => ({ interfaceAlias: 'WiFi', profiles: [{ alias: 'WiFi', name: 'Venue', category }] });
 
@@ -34,4 +35,20 @@ test('no rule at all is blocked; a Block rule beats an Allow rule (Cancel on the
 
 test('unknown when the network interface has no Windows network profile', () => {
   assert.equal(evaluate({ interfaceAlias: 'Ethernet', profiles: [{ alias: 'WiFi', name: 'x', category: 'Public' }], rules: [] }).state, 'unknown');
+});
+
+test('evaluateAll: every network gets its own reading, with internet from Windows', () => {
+  const all = firewall.evaluateAll({
+    profiles: [
+      { alias: 'Wi-Fi', name: 'VenueWiFi', category: 'Public', connectivity: 'Internet' },
+      { alias: 'Ethernet', name: 'Network 2', category: 'Private', connectivity: 'LocalNetwork' },
+    ],
+    rules: [{ action: 'Allow', profile: 'Private' }],
+  });
+  assert.equal(all.ok, true);
+  assert.equal(all.byAlias['Wi-Fi'].state, 'blocked');
+  assert.equal(all.byAlias['Wi-Fi'].internet, true);
+  assert.equal(all.byAlias['Wi-Fi'].networkName, 'VenueWiFi');
+  assert.equal(all.byAlias.Ethernet.state, 'ok');
+  assert.equal(all.byAlias.Ethernet.internet, false);
 });

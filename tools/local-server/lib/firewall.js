@@ -56,22 +56,41 @@ $filters = Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
   Where-Object { $_.Program -and [Environment]::ExpandEnvironmentVariables($_.Program) -ieq $prog }
 `;
 
-async function checkFirewall(programPath, interfaceAlias, { timeoutMs = 15000 } = {}) {
-  if (process.platform !== 'win32') return { state: 'unknown', reason: 'not-windows', networkName: null, category: null };
+// Every network this laptop is on, in one PowerShell run:
+// -> { ok, byAlias: { [interfaceAlias]: { state, reason, networkName, category, internet } } }
+// internet: Windows' own reading (IPv4Connectivity 'Internet') - true / false.
+function evaluateAll({ profiles = [], rules = [] }) {
+  const byAlias = {};
+  for (const p of profiles) {
+    if (!p || !p.alias) continue;
+    byAlias[p.alias] = { ...evaluate({ interfaceAlias: p.alias, profiles, rules }), internet: p.connectivity === 'Internet' };
+  }
+  return { ok: true, byAlias };
+}
+
+async function checkFirewallAll(programPath, { timeoutMs = 15000 } = {}) {
+  if (process.platform !== 'win32') return { ok: false, byAlias: {} };
   const script = `${RULES_FOR_PROGRAM(programPath)}
 $rules = @($filters | Get-NetFirewallRule | Where-Object { [string]$_.Direction -eq 'Inbound' -and [string]$_.Enabled -eq 'True' } |
   ForEach-Object { @{ action = [string]$_.Action; profile = [string]$_.Profile } })
 $profiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue |
-  ForEach-Object { @{ alias = $_.InterfaceAlias; name = $_.Name; category = [string]$_.NetworkCategory } })
+  ForEach-Object { @{ alias = $_.InterfaceAlias; name = $_.Name; category = [string]$_.NetworkCategory; connectivity = [string]$_.IPv4Connectivity } })
 ConvertTo-Json -Compress -Depth 4 @{ profiles = $profiles; rules = $rules }`;
   const r = await runPowerShell(script, timeoutMs);
-  if (!r.ok) return { state: 'unknown', reason: 'check-failed', networkName: null, category: null };
+  if (!r.ok) return { ok: false, byAlias: {} };
   try {
     const facts = JSON.parse(r.stdout.trim() || '{}');
-    return evaluate({ interfaceAlias, profiles: facts.profiles || [], rules: facts.rules || [] });
+    return evaluateAll({ profiles: facts.profiles || [], rules: facts.rules || [] });
   } catch {
-    return { state: 'unknown', reason: 'check-failed', networkName: null, category: null };
+    return { ok: false, byAlias: {} };
   }
+}
+
+async function checkFirewall(programPath, interfaceAlias, opts) {
+  if (process.platform !== 'win32') return { state: 'unknown', reason: 'not-windows', networkName: null, category: null };
+  const all = await checkFirewallAll(programPath, opts);
+  if (!all.ok) return { state: 'unknown', reason: 'check-failed', networkName: null, category: null };
+  return all.byAlias[interfaceAlias] || { state: 'unknown', reason: 'no-network-profile', networkName: null, category: null };
 }
 
 // Replaces this program's inbound rules with one Allow-on-every-network rule.
@@ -93,4 +112,4 @@ New-NetFirewallRule -DisplayName 'Foxy Timer' -Direction Inbound -Action Allow -
   return { ok: false, error: (r.stderr || r.stdout).trim().slice(0, 300) || `exit ${r.code}` };
 }
 
-module.exports = { evaluate, checkFirewall, allowThroughFirewall };
+module.exports = { evaluate, evaluateAll, checkFirewall, checkFirewallAll, allowThroughFirewall };
